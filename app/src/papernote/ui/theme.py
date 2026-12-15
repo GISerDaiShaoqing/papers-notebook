@@ -34,10 +34,28 @@ QPlainTextEdit#noteEditor {
 QTextBrowser#notePreview { background: #ffffff; border: none; }
 QPushButton { background: #ffffff; border: 1px solid #d7e0e3; border-radius: 7px; padding: 7px 13px; color: #36505a; }
 QPushButton:hover { background: #f1f6f6; border-color: #c4d5d8; }
+QPushButton#compact { padding: 5px 7px; font-size: 12px; }
+QLineEdit, QComboBox, QSpinBox { background: white; border: 1px solid #d5e0e2;
+    border-radius: 6px; padding: 5px 7px; selection-background-color: #397987; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: #498b91; }
+QComboBox, QSpinBox { padding-right: 19px; }
+QTabWidget::pane { border: none; background: transparent; }
+QTabBar::tab { background: #e8eff0; padding: 8px 16px; color: #536d77;
+    border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 3px; }
+QTabBar::tab:selected { background: white; color: #175961; font-weight: 600; }
+QListWidget, QTextBrowser, QPlainTextEdit { background: white; border: 1px solid #deeaec;
+    border-radius: 7px; padding: 8px; selection-background-color: #326e78; }
+QListWidget::item { padding: 7px 3px; }
+QListWidget::item:selected { background: #e2eff0; color: #1e5260; }
+QPushButton:disabled { color: #97a8af; }
 QPushButton:pressed { background: #e5eff0; }
 QPushButton#primaryButton { background: #2d6876; border: 1px solid #2d6876; color: #ffffff; font-weight: 600; padding: 8px 15px; }
 QPushButton#primaryButton:hover { background: #245562; border-color: #245562; }
 QPushButton#primaryButton:disabled { background: #a7bec2; border-color: #a7bec2; }
+QPushButton#stopButton { background: #fff3ef; border: 1px solid #e6b5aa; color: #983f32;
+    font-weight: 600; padding: 8px 15px; }
+QPushButton#stopButton:hover { background: #ffe4dc; border-color: #d19384; }
+QPushButton#stopButton:pressed { background: #f9d1c7; }
 QStatusBar { background: #f3f6f7; border-top: 1px solid #e2e9eb; color: #71828a; }
 QStatusBar::item { border: none; }
 QMenuBar { background: #ffffff; border-bottom: 1px solid #e2e9eb; padding: 3px 7px; }

@@ -1,106 +1,102 @@
 from __future__ import annotations
 
-import json
 import re
 import shutil
+import sys
 from pathlib import Path
-
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTES_ROOT = ROOT / "notes"
 SITE_DOCS = ROOT / "webdocs"
+sys.path.insert(0, str(ROOT / "app" / "src"))
 
-STATUS_LABELS = {
-    "reviewed": "已完成",
-    "reading": "阅读中",
-    "partial": "持续补充",
-    "unread": "待读",
-    "needs-source": "待补原文",
-}
+from papernote.services.index_service import load_categories, render_index, scan_individual_notes
+from papernote.services.note_document import FRONT, STATUS
+from papernote.services.note_migration import slugify
 
 
-def _yaml_value(value: str) -> str:
-    value = value.strip()
-    try:
-        return str(json.loads(value))
-    except json.JSONDecodeError:
-        return value.strip("\"'")
+def _groups():
+    groups = {name: [] for name in load_categories(NOTES_ROOT)}
+    for note in scan_individual_notes(NOTES_ROOT, published=True):
+        groups.setdefault(note.category or "Uncategorized", []).append(note)
+    return groups
 
 
-def _metadata_and_body(text: str) -> tuple[dict[str, str], str]:
-    frontmatter = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", text, re.DOTALL)
-    if not frontmatter:
-        return {}, text
-
-    metadata: dict[str, str] = {}
-    for line in frontmatter.group(1).splitlines():
-        match = re.match(r"^([\w-]+):\s*(.*)$", line)
-        if match:
-            metadata[match.group(1)] = _yaml_value(match.group(2))
-    return metadata, text[frontmatter.end():]
-
-
-def _article_markdown(text: str) -> str:
-    metadata, body = _metadata_and_body(text)
-    title = metadata.get("title", "").strip()
-    heading = re.match(r"\s*#\s+(.+?)\s*(?:\n|$)", body)
-    if heading:
-        if not title:
-            title = heading.group(1).strip()
-        if heading.group(1).strip().casefold() == title.casefold():
-            body = body[heading.end():]
-
-    category = metadata.get("category", "论文阅读笔记")
-    status = STATUS_LABELS.get(metadata.get("status", ""), "论文阅读笔记")
-    title_block = f"# {title}\n\n" if title else ""
-    return f"{title_block}_{category} · {status}_\n\n---\n\n{body.lstrip()}"
+def _category_paths(groups):
+    paths = {}
+    used = set()
+    for category in groups:
+        stem = slugify(category)
+        filename = stem
+        number = 2
+        while filename in used:
+            filename = f"{stem}-{number}"
+            number += 1
+        used.add(filename)
+        paths[category] = f"notes/categories/{filename}.md"
+    return paths
 
 
-def _slug(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
+def on_config(config, **kwargs):
+    """MkDocs hook. Keep all topic pages, including empty research directions."""
+    groups = _groups()
+    paths = _category_paths(groups)
+    topics = []
+    for category, entries in groups.items():
+        links = [{note.title: note.path.relative_to(ROOT).as_posix()} for note in entries]
+        overview = paths[category]
+        topics.append({category: [{"分类概览": overview}, *links] if links else overview})
+    config.nav = [{"首页": "index.md"}, {"分类索引": "notes/INDEX.md"}, {"按主题浏览": topics}]
+    return config
+
+
+def _article_markdown(note):
+    body = FRONT.sub("", note.text, count=1).lstrip()
+    first, _, rest = body.partition("\n")
+    if first.strip().casefold() == ("# " + note.title).casefold():
+        body = rest.lstrip()
+    return f"# {note.title}\n\n_{note.category} · {STATUS[note.status]}_\n\n---\n\n{body}"
+
+
+def _copy_figures(note):
+    pictures = (ROOT / "Picture").resolve()
+    for match in re.finditer(r"!\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))", note.text):
+        link = unquote(match[1] or match[2])
+        if "://" in link or link.startswith(("data:", "/")):
+            continue
+        source = (note.path.parent / link).resolve()
+        if (source.is_relative_to(pictures) and source.is_file()
+                and source.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}):
+            dest = SITE_DOCS / "Picture" / source.relative_to(pictures)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
 
 
 def prepare_site() -> None:
-    if SITE_DOCS.resolve().parent != ROOT.resolve():
+    if SITE_DOCS.is_symlink() or SITE_DOCS.resolve() != ROOT / "webdocs":
         raise RuntimeError(f"Unexpected generated site directory: {SITE_DOCS}")
     if SITE_DOCS.exists():
         shutil.rmtree(SITE_DOCS)
-
-    SITE_DOCS.mkdir(parents=True)
+    (SITE_DOCS / "notes" / "categories").mkdir(parents=True)
+    (SITE_DOCS / "styles").mkdir()
     shutil.copy2(ROOT / "website" / "index.md", SITE_DOCS / "index.md")
-    shutil.copytree(
-        NOTES_ROOT,
-        SITE_DOCS / "notes",
-        ignore=shutil.ignore_patterns("README.md", "categories.json"),
-    )
-    shutil.copytree(ROOT / "Picture", SITE_DOCS / "Picture")
-    styles = SITE_DOCS / "styles"
-    styles.mkdir()
-    shutil.copy2(ROOT / "website" / "paper-notes.css", styles / "paper-notes.css")
-
-    categories = json.loads((NOTES_ROOT / "categories.json").read_text(encoding="utf-8"))
-    grouped: dict[str, list[tuple[str, str, str]]] = {category: [] for category in categories}
-    for path in (SITE_DOCS / "notes").rglob("*.md"):
-        if path.name == "INDEX.md":
-            continue
-        raw_text = path.read_text(encoding="utf-8")
-        metadata, _ = _metadata_and_body(raw_text)
-        category = metadata.get("category", "")
-        if category in grouped:
-            grouped[category].append((metadata.get("title", path.stem), path.relative_to(SITE_DOCS / "notes").as_posix(), metadata.get("status", "")))
-        path.write_text(_article_markdown(raw_text), encoding="utf-8", newline="\n")
-
-    category_pages = SITE_DOCS / "notes" / "categories"
-    category_pages.mkdir()
-    for category, entries in grouped.items():
-        lines = [f"# {category}", "", "该主题下的论文阅读笔记：", ""]
-        if entries:
-            for title, relative_path, status in sorted(entries, key=lambda entry: entry[0].casefold()):
-                label = STATUS_LABELS.get(status, "论文阅读笔记")
-                lines.append(f"- [{title}](../{relative_path}) — {label}")
-        else:
-            lines.append("目前还没有笔记，后续可以在 Dai_PNS 中新建。")
-        (category_pages / f"{_slug(category)}.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    shutil.copy2(ROOT / "website" / "paper-notes.css", SITE_DOCS / "styles" / "paper-notes.css")
+    (SITE_DOCS / "notes" / "INDEX.md").write_text(render_index(NOTES_ROOT), encoding="utf-8")
+    groups = _groups()
+    paths = _category_paths(groups)
+    for category, entries in groups.items():
+        lines = [f"# {category}", ""]
+        for note in entries:
+            relative = note.path.relative_to(NOTES_ROOT)
+            target = SITE_DOCS / "notes" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_article_markdown(note), encoding="utf-8", newline="\n")
+            _copy_figures(note)
+            lines.append(f"- [{note.title}](../{relative.as_posix()})")
+        if not entries:
+            lines.append("该主题暂时没有已发布的笔记。")
+        (SITE_DOCS / paths[category]).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

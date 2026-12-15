@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 
 
@@ -12,7 +14,17 @@ def read_text(path: Path) -> str:
 
 def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8",
+                                         newline="\n", prefix=".pns-", suffix=".tmp")
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(text)
+        if path.exists():
+            temporary.chmod(path.stat().st_mode)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def render_html(markdown_text: str) -> str:
@@ -49,13 +61,8 @@ def render_html(markdown_text: str) -> str:
     )
     title_html = f'<h1 class="article-title">{html.escape(title)}</h1>' if title else ""
     category = html.escape(metadata.get("category", "论文阅读笔记"))
-    status = {
-        "reviewed": "已完成",
-        "reading": "阅读中",
-        "partial": "持续补充",
-        "unread": "待读",
-        "needs-source": "待补原文",
-    }.get(metadata.get("status", ""), "论文阅读笔记")
+    from .note_document import STATUS
+    status = STATUS.get(metadata.get("status", ""), "论文阅读笔记")
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><style>
 body {{ background: #f4f7f6; color: #34434a; font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif; font-size: 15px; line-height: 1.95; }}

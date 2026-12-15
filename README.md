@@ -28,9 +28,22 @@
 
 ## Dai_PNS · Paper Note Studio
 
-`app/` 提供 Markdown 编辑与预览、DOI 原文跳转、本地 PDF 阅读与高亮，以及可配置的 AI 助手。AI 请求只在用户点击相应操作后发送到配置的模型服务。Windows、macOS 和 Linux 构建由 GitHub Actions 分别生成。软件名取自 Dai 的 Paper Note Studio，显示名为 `Dai_PNS`。
+[下载桌面版](https://github.com/GISerDaiShaoqing/papers-notebook/releases/latest) · [开发和打包说明](app/README.md)
 
-笔记网站由 `notes/` 和 `Picture/` 自动生成。PowerShell 可运行 `scripts/serve_site.ps1` 预览；部署工作流位于 `.github/workflows/deploy-site.yml`。
+**v0.3.0 精读流程**
+
+1. 在「添加论文」中输入 DOI、选择 PDF 或手动填写标题与分类。识别到 DOI 时，导入器会用 DOI 查询 Crossref。核对匹配结果后创建笔记。
+2. 点击「PDF 精读」，左侧查找、选文、摘录或截取图表，右侧切换笔记、预览与 AI 助手。「返回编辑」恢复 Markdown 和预览双栏。PDF 关联和页码保存在本机，高亮另存为副本。
+3. 点击「全文精读」或「补全笔记」后，在「审核精读草稿」中按页核对、修改、勾选空白栏目。采纳后可撤销，按保存才会写入笔记。图表解读需要支持图片输入的模型。
+4. 确认完成后在编辑栏选择「已完成」并保存。程序会更新公开索引，手动提交并推送后，网站自动生成分类和文章导航。
+
+处理过程中，点击 AI 助手底部的「停止生成」或按 `Esc`，即可断开当前请求并取消后续精读步骤。停止对话后，问题会回到输入框，方便修改后重新发送。
+
+**使用 [Magpie 本机网关](https://github.com/yetone/magpie/blob/main/docs/integrating.md)**
+
+先启动 Magpie 并在其中启用模型。在 Dai_PNS 的「AI 助手 → 设置」选择「Magpie（本机网关）」，从读取到的模型列表中选择一个并保存。默认地址为 `http://127.0.0.1:3425/v1`，可按实际端口修改。供应商密钥由 Magpie 管理。模型调用会由它转发到你选定的服务，只有主动使用 AI 功能时才会发送相应内容。
+
+笔记网站仅收录 `status: reviewed` 的笔记及其引用的本地图片。若希望暂缓展示某篇已完成笔记，在文件头添加 `publish: false`。此规则针对网站，推送到公开 Git 仓库的文件仍然公开。PowerShell 可运行 `scripts/serve_site.ps1` 预览。
 
 ## 论文精读 Skill
 

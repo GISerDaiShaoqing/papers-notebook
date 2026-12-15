@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -17,7 +18,12 @@ def _build_path(path: str) -> str:
 
 def main() -> None:
     from PyInstaller.__main__ import run
+    sys.path.insert(0, str(APP_ROOT / "src"))
+    from papernote import __version__
 
+    tag = os.environ.get("GITHUB_REF", "")
+    if tag.startswith("refs/tags/") and tag != f"refs/tags/v{__version__}":
+        raise SystemExit(f"Release tag must match the app version v{__version__}")
     os.chdir(APP_ROOT)
     icon_name = {
         "win32": "papernote.ico",
@@ -26,6 +32,7 @@ def main() -> None:
     icon_path = APP_ROOT / "assets" / icon_name
     add_data = f"{APP_ROOT / 'assets'}{os.pathsep}assets"
     original_path = os.environ.get("PATH", "")
+    scratch = tempfile.TemporaryDirectory(prefix="pns-build-", dir=APP_ROOT)
     os.environ["PATH"] = _build_path(original_path)
     try:
         build_args = [
@@ -38,9 +45,9 @@ def main() -> None:
             "--distpath",
             str(APP_ROOT / "dist"),
             "--workpath",
-            str(APP_ROOT / "build"),
+            scratch.name,
             "--specpath",
-            str(APP_ROOT),
+            scratch.name,
             "--icon",
             str(icon_path),
             "--paths",
@@ -71,6 +78,7 @@ def main() -> None:
         run(build_args)
     finally:
         os.environ["PATH"] = original_path
+        scratch.cleanup()
 
 
 if __name__ == "__main__":

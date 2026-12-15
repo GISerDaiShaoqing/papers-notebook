@@ -2,16 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..services.library import page_quote
+
 import pypdfium2 as pdfium
 from pypdf import PdfWriter
 from pypdf.annotations import Highlight
 from pypdf.generic import ArrayObject, FloatObject
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QBuffer, QIODevice, QByteArray
 from PySide6.QtGui import QBrush, QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QDialog,
+    QLineEdit,
+    QSizePolicy,
     QFileDialog,
     QGraphicsScene,
     QGraphicsView,
@@ -20,7 +23,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -73,6 +75,7 @@ class PDFPageView(QGraphicsView):
             bitmap.stride,
             QImage.Format.Format_RGB888,
         ).copy()
+        bitmap.close()
         pixmap = QPixmap.fromImage(image)
         self.pixmap_width = pixmap.width()
         self.pixmap_height = pixmap.height()
@@ -87,6 +90,7 @@ class PDFPageView(QGraphicsView):
 
     def _clear_selection(self) -> None:
         self._selection_rect = None
+        self._press_point = None
         self._selected_text = ""
         self._selected_quads = []
         self.selection_changed.emit("")
@@ -154,6 +158,27 @@ class PDFPageView(QGraphicsView):
         self._selected_text = selected_text
         self._selected_quads = self._quads_for_rect(rect)
         self.selection_changed.emit(selected_text)
+
+    def capture_png(self) -> bytes:
+        rect = self._selection_rect
+        if rect is None or min(rect.width(), rect.height()) < 4:
+            raise ValueError("请先在 PDF 中拖动鼠标框选一张图或表。")
+        ratio = self.scale_factor
+        crop = (rect.left() / ratio, max(0, self.page_height - rect.bottom() / ratio),
+                max(0, self.page_width - rect.right() / ratio), rect.top() / ratio)
+        bitmap = self.page.render(scale=min(2.5, 4000 * ratio / max(rect.width(), rect.height())),
+                                  crop=crop, rev_byteorder=True, prefer_bgrx=False)
+        try:
+            image = QImage(memoryview(bitmap.buffer), bitmap.width, bitmap.height, bitmap.stride,
+                           QImage.Format.Format_RGB888).copy()
+        finally:
+            bitmap.close()
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        if not image.save(buffer, "PNG"):
+            raise ValueError("无法保存选区图像。")
+        return bytes(data)
 
     def _quads_for_rect(self, rect) -> list[tuple[float, float, float, float]]:
         if self.text_page is None:
@@ -231,10 +256,10 @@ class PDFPageView(QGraphicsView):
             self.copy_selection()
 
 
-class PDFReaderDialog(QDialog):
+class PDFReader(QWidget):
     """Paginated PDF viewer with text selection and copy-safe highlights."""
 
-    def __init__(self, path: Path, host, parent=None) -> None:
+    def __init__(self, path: Path, host, page_number=1, parent=None) -> None:
         super().__init__(parent or host)
         self.host = host
         self.pdf_path = path.expanduser().resolve()
@@ -251,65 +276,134 @@ class PDFReaderDialog(QDialog):
             self.document.close()
             raise RuntimeError("PDF 文件中没有页面。")
 
-        self.setWindowTitle(f"PDF 阅读 · {self.pdf_path.name}")
-        self.resize(1080, 830)
-        self.setMinimumSize(760, 560)
         self._build_ui()
-        self._render_page(0)
+        try:
+            self._render_page(page_number - 1)
+        except Exception:
+            self._release_page()
+            self.document.close()
+            self.deleteLater()
+            raise
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(9)
+        layout.setContentsMargins(8, 8, 8, 6)
+        layout.setSpacing(6)
+        bar = QHBoxLayout()
+        bar.setSpacing(4)
 
-        toolbar = QHBoxLayout()
+        def action(row, title, slot):
+            button = QPushButton(title)
+            button.setObjectName("compact")
+            button.clicked.connect(slot)
+            row.addWidget(button)
+            return button
+
         self.page_number = QSpinBox()
         self.page_number.setRange(1, self.page_count)
         self.page_number.valueChanged.connect(lambda value: self._render_page(value - 1))
-        self.page_label = QLabel(f"/ {self.page_count}")
+        self.page_number.setKeyboardTracking(False)
+        action(bar, "‹", self.page_number.stepDown)
+        bar.addWidget(self.page_number)
+        bar.addWidget(QLabel(f"/ {self.page_count}"))
+        action(bar, "›", self.page_number.stepUp)
         self.zoom = QComboBox()
-        self.zoom.addItems(["75%", "90%", "100%", "115%", "130%"])
+        self.zoom.addItems(["75%", "90%", "100%", "125%", "150%", "200%", "250%"])
         self.zoom.setCurrentText("100%")
-        self.zoom.currentTextChanged.connect(lambda _value: self._render_page(self.page_number.value() - 1))
-        toolbar.addWidget(QLabel("页码"))
-        toolbar.addWidget(self.page_number)
-        toolbar.addWidget(self.page_label)
-        toolbar.addSpacing(12)
-        toolbar.addWidget(QLabel("缩放"))
-        toolbar.addWidget(self.zoom)
-        toolbar.addStretch(1)
-        layout.addLayout(toolbar)
+        self.zoom.currentTextChanged.connect(lambda _: self._render_page(self.page_number.value() - 1))
+        bar.addWidget(self.zoom)
+        bar.addStretch()
+        action(bar, "换 PDF", self.host.replace_pdf)
+        action(bar, "关闭", self.host.close_pdf)
+        layout.addLayout(bar)
+
+        find = QHBoxLayout()
+        find.setSpacing(4)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("在 PDF 中查找…")
+        self.search.returnPressed.connect(self._find)
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._reset_search)
+        self.search_count = QLabel()
+        find.addWidget(self.search, 1)
+        find.addWidget(self.search_count)
+        action(find, "上一个", lambda: self._find(-1))
+        action(find, "下一个", lambda: self._find(1))
+        self.find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
+        self.find_shortcut.activated.connect(self.search.setFocus)
+        layout.addLayout(find)
+        self._reset_search()
 
         actions = QHBoxLayout()
-        self.copy_button = QPushButton("复制选区")
-        self.copy_button.clicked.connect(self._copy_selection)
-        self.paste_button = QPushButton("粘贴到笔记")
-        self.paste_button.clicked.connect(self._paste_to_note)
-        self.highlight_button = QPushButton("高亮选区")
-        self.highlight_button.clicked.connect(self._add_highlight)
-        self.save_button = QPushButton("保存高亮副本")
+        actions.setSpacing(3)
+        action(actions, "复制", self._copy_selection)
+        action(actions, "摘录", self._paste_to_note).setToolTip("将选中文字和页码插入笔记")
+        action(actions, "截图", self._capture).setToolTip("拖动框选图表后插入笔记")
+        action(actions, "高亮", self._add_highlight)
+        self.save_button = action(actions, "存副本", self.save_highlight_copy)
         self.save_button.setEnabled(False)
-        self.save_button.clicked.connect(self.save_highlight_copy)
-        self.translate_button = QPushButton("AI 翻译选区")
-        self.translate_button.clicked.connect(self._translate_selection)
-        self.read_button = QPushButton("AI 精读 PDF")
-        self.read_button.clicked.connect(self._read_with_ai)
-        for button in (self.copy_button, self.paste_button, self.highlight_button, self.save_button,
-                       self.translate_button, self.read_button):
-            actions.addWidget(button)
+        action(actions, "翻译", self._translate_selection)
+        action(actions, "精读", self.host._read_current_pdf)
         layout.addLayout(actions)
-
-        self.selection_status = QLabel("拖动鼠标选择文字；Ctrl+C 复制选区。")
-        self.selection_status.setObjectName("paneHint")
-        layout.addWidget(self.selection_status)
 
         self.page_view = PDFPageView(self)
         self.page_view.selection_changed.connect(self._selection_changed)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.page_view)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        layout.addWidget(scroll, 1)
+        self.page_view.selection_changed.connect(self.host._set_pdf_selection)
+        self.page_view.setFrameShape(QFrame.Shape.NoFrame)
+        layout.addWidget(self.page_view, 1)
+        self.selection_status = QLabel()
+        self.selection_status.setObjectName("paneHint")
+        self.selection_status.setMinimumWidth(0)
+        self.selection_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.selection_status.setToolTip(str(self.pdf_path))
+        layout.addWidget(self.selection_status)
+
+    def _reset_search(self):
+        self.matches = []
+        self.match_index = -1
+        self.search_count.clear()
+        if hasattr(self, "page_view") and self._page is not None:
+            self._render_page(self.page_number.value() - 1)
+
+    def _find(self, direction=1):
+        query = self.search.text().strip()
+        if not query:
+            return
+        try:
+            if not self.matches:
+                for index in range(self.page_count):
+                    page = self.document.get_page(index)
+                    try:
+                        text = page.get_textpage()
+                        try:
+                            search = text.search(query)
+                            try:
+                                while hit := search.get_next():
+                                    self.matches.append((index, *hit))
+                            finally:
+                                search.close()
+                        finally:
+                            text.close()
+                    finally:
+                        page.close()
+            if not self.matches:
+                self.search_count.setText("未找到")
+                return
+            if direction < 0 and self.match_index == -1:
+                self.match_index = 0
+            self.match_index = (self.match_index + direction) % len(self.matches)
+            self.search_count.setText(f"{self.match_index + 1}/{len(self.matches)}")
+            self._render_page(self.matches[self.match_index][0])
+        except Exception as exc:
+            self.selection_status.setText(f"搜索失败 · {exc}")
+
+    def _capture(self):
+        try:
+            data = self.page_view.capture_png()
+        except Exception as exc:
+            QMessageBox.information(self, "截取图表", str(exc))
+            return
+        self.host.insert_figure(data, self.page_number.value())
 
     def _render_page(self, page_index: int) -> None:
         page_index = max(0, min(page_index, self.page_count - 1))
@@ -320,12 +414,24 @@ class PDFReaderDialog(QDialog):
         self._page = self.document.get_page(page_index)
         self._text_page = self._page.get_textpage()
         zoom = int(self.zoom.currentText().rstrip("%")) / 100
-        fit_width = max(420, self.width() - 70)
+        fit_width = max(150, self.width() - 36)
         scale = min(1.8, fit_width / max(1.0, self._page.get_width())) * zoom
         self.page_view.set_page(self._page, self._text_page, page_index, scale)
         for quad in self.highlights.get(page_index, []):
             self.page_view.add_highlight_overlays([quad])
-        self.selection_status.setText("拖动鼠标选择文字；Ctrl+C 复制选区。")
+        self.selection_status.setText(f"{self.pdf_path.name} · 拖动选择文字或框选图表")
+        self.page_view.verticalScrollBar().setValue(0)
+        if self.match_index >= 0 and self.matches[self.match_index][0] == page_index:
+            _, start, count = self.matches[self.match_index]
+            for i in range(self._text_page.count_rects(start, count)):
+                left, bottom, right, top = self._text_page.get_rect(i)
+                box = self.page_view.scene().addRect(
+                    left * scale, (self.page_view.page_height - top) * scale,
+                    (right - left) * scale, (top - bottom) * scale,
+                    QPen(Qt.PenStyle.NoPen), QBrush(QColor(246, 139, 38, 135)))
+                if not i:
+                    self.page_view.ensureVisible(box)
+        self.host.remember_page(self.pdf_path, page_index + 1)
 
     def _release_page(self) -> None:
         if self._text_page is not None:
@@ -356,8 +462,7 @@ class PDFReaderDialog(QDialog):
         if not text:
             QMessageBox.information(self, "没有选区", "先在页面上拖动鼠标选中文字。")
             return
-        self.hide()
-        self.host.paste_pdf_text(text)
+        self.host.paste_pdf_text(page_quote(text, self.page_number.value()))
 
     def _add_highlight(self) -> None:
         text = self.page_view.selected_text
@@ -386,7 +491,7 @@ class PDFReaderDialog(QDialog):
         if not filename:
             return False
         output = Path(filename).expanduser().resolve()
-        if output == self.pdf_path:
+        if output == self.pdf_path or (output.exists() and output.samefile(self.pdf_path)):
             QMessageBox.warning(self, "不能覆盖原 PDF", "请选择其他文件名；原 PDF 会保持不变。")
             return False
 
@@ -424,13 +529,7 @@ class PDFReaderDialog(QDialog):
         if not text:
             QMessageBox.information(self, "没有选区", "先在页面上拖动鼠标选中文字。")
             return
-        self.hide()
         self.host.translate_text_with_ai(text)
-
-    def _read_with_ai(self) -> None:
-        text = self.document_text()
-        self.hide()
-        self.host.read_text_with_ai(text, self.pdf_path.name)
 
     def document_text(self) -> str:
         page_texts: list[str] = []
@@ -448,7 +547,7 @@ class PDFReaderDialog(QDialog):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if self._page is not None and hasattr(self, "zoom"):
+        if getattr(self, "_page", None) is not None and event.size().width() != event.oldSize().width():
             self._render_page(self.page_number.value() - 1)
 
     def closeEvent(self, event) -> None:
@@ -467,6 +566,7 @@ class PDFReaderDialog(QDialog):
             elif choice == QMessageBox.StandardButton.Cancel:
                 event.ignore()
                 return
+        self.host.remember_page(self.pdf_path, self.page_number.value())
         self._release_page()
         self.document.close()
         event.accept()

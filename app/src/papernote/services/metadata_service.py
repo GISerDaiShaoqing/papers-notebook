@@ -7,7 +7,9 @@ from datetime import date
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import quote, unquote
 
+from .. import APP_NAME, __version__
 from .markdown_service import write_text
 
 
@@ -30,7 +32,7 @@ def normalize_doi(value: str) -> str:
     doi = value.strip()
     doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi, flags=re.IGNORECASE)
     doi = re.sub(r"^doi:\s*", "", doi, flags=re.IGNORECASE)
-    return doi.rstrip(" .")
+    return unquote(doi).rstrip(" .")
 
 
 def _clean_abstract(value: str) -> str:
@@ -42,12 +44,14 @@ def fetch_crossref(doi: str, timeout: float = 15.0) -> PaperMetadata:
     if not normalized:
         raise MetadataLookupError("A DOI is required")
 
-    url = f"https://api.crossref.org/works/{normalized}"
+    if not re.fullmatch(r"10\.\d{4,9}/[^\s<>\"]+", normalized, flags=re.I):
+        raise MetadataLookupError("请输入有效的 DOI 或 doi.org 链接。")
+    url = f"https://api.crossref.org/works/{quote(normalized, safe='/')}"
     request = Request(
         url,
         headers={
             "Accept": "application/json",
-            "User-Agent": "Dai_PNS/0.2.0",
+            "User-Agent": f"{APP_NAME}/{__version__}",
         },
     )
     try:
@@ -58,7 +62,7 @@ def fetch_crossref(doi: str, timeout: float = 15.0) -> PaperMetadata:
 
     message = payload.get("message", {})
     titles = message.get("title") or []
-    title = str(titles[0]).strip() if titles else ""
+    title = _clean_abstract(str(titles[0])) if titles else ""
     authors = tuple(
         " ".join(part for part in (author.get("given"), author.get("family")) if part).strip()
         for author in message.get("author", [])
@@ -119,7 +123,10 @@ def write_metadata_draft(path: Path, metadata: PaperMetadata, source: str = "Cro
 
 def update_note_frontmatter(path: Path, metadata: PaperMetadata, source: str = "Crossref") -> list[str]:
     """Fill only empty metadata keys in an existing migrated note."""
+    from .note_document import doi_in
     text = path.read_text(encoding="utf-8")
+    if doi_in(text) and doi_in(text).casefold() != normalize_doi(metadata.doi).casefold():
+        raise ValueError("DOI does not match the existing note.")
     match = re.match(r"\A---\r?\n(?P<body>.*?)\r?\n---\r?\n", text, flags=re.DOTALL)
     if not match:
         raise ValueError(f"Note has no frontmatter: {path}")

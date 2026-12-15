@@ -17,7 +17,7 @@ The outer `src/` and `win7/` folders are historical distributions. Keep them int
 - `app/legacy/`: archived copy of the original Python 2 application and build metadata.
 - `app/assets/`: application icons and UI assets.
 - `.agents/skills/paper-reading/`: reusable Codex skill for drafting paper reading notes.
-- `app/tests/`: automated tests for parsing, file handling, and application services.
+- `app/tests/`: reserved for application tests.
 - `scripts/`: repository maintenance commands and index generation.
 
 ## Application rules
@@ -39,6 +39,10 @@ The outer `src/` and `win7/` folders are historical distributions. Keep them int
 12. Treat `notes/categories.json` as the persistent topic list. Keep categories that the owner wants to explore even when they have no notes; do not remove categories when deleting incomplete papers.
 13. Treat files under `notes/` and images under `Picture/` as the website's source of truth. Prepare local site input with `python scripts/prepare_site.py`, then build with `python -m mkdocs build --strict`; edit `website/` for the landing page or article styling, never generated `webdocs/` or `site/` files. On Windows, `scripts/serve_site.ps1` starts the local preview.
 14. Do not create Git commits for the owner. After completing work, provide the relevant Git commands so the owner can review, stage, commit, and push changes themselves.
+15. Release versions come from `app/src/papernote/__init__.py`. The package reads that version dynamically, and the build checks that the GitHub tag matches it. Keep platform builds in their native workflows.
+16. Keep PDF paths, last page and crash recovery data on the local machine. Screenshots inserted into notes belong under `Picture/<paper>/`. Preserve the source PDF and provide page references for quotes and figures.
+17. Use `services/note_document.py` and `services/index_service.py` for current notes. The public index and MkDocs site include only reviewed notes unless opted out with `publish: false`. Use the same filter for navigation and copy only referenced images. Public Git history remains separate from the website filter.
+18. Keep the Magpie preset local to loopback. Read only the configured port, discover chat model IDs from the gateway and use the app token. Never import upstream keys from Magpie. Bind AI results to the originating paper and keep application of suggestions explicit and undoable.
 
 ## Paper note schema
 
@@ -52,7 +56,7 @@ Each paper is one Markdown file under `notes/<category>/`. The owner's complete-
 
 Treat these five notes as the authority for what “complete” means in this repository. Follow their level of detail, use of Chinese and English paper terminology, discussion of data and methods, evidence, figures, and personal interpretation. Do not add a generic checklist as a gate for completeness.
 
-The existing README uses `Title`, `Link`, `Doi`, `Notes`, `Highlights`, `Research gap/question`, `Discussion/Conclusion`, `Graph/Table interested`, and `Resources`. The parser must continue to accept those labels, including the historical `Hightlights` spelling and both ASCII and full-width colons.
+New notes use a frontmatter block with title, category, status and source. Bibliographic information in the body can include Link, DOI, Authors, Year, Venue and Abstract. The six reading sections use level-two headings. The legacy README parser should still accept historical labels, including the `Hightlights` spelling and both ASCII and full-width colons.
 
 ## Reading standard
 
@@ -80,12 +84,11 @@ Automatic tools may fill reliable bibliographic metadata from a DOI or source UR
 
 Invoke the repository's `$paper-reading` skill to draft or continue a note using the five examples as references. AI output is a draft for the owner to review; it must not overwrite a completed note or mark a paper complete on its own.
 
-Useful maintenance commands will include:
+Maintenance commands:
 
-- `papernote scan`: list empty fields and incomplete papers.
-- `papernote enrich --doi <doi> --output <draft>`: retrieve public metadata into a reviewable draft.
+- `papernote scan --notes notes`: list non-reviewed papers and empty sections. Add `--all` for the whole library.
+- `papernote enrich --doi <doi> --output <draft> --apply`: retrieve public metadata into a reviewable draft.
 - `papernote enrich --doi <doi> --note <path> --apply`: fill only empty metadata fields in an existing note.
-- `papernote draft <paper>`: create a reading outline.
-- `papernote sync-index`: rebuild the top-level README index.
-- `papernote report`: summarize reading progress and missing sources.
+- `papernote sync-index --notes notes --output notes/INDEX.md --apply`: rebuild the public index.
+- `papernote report --notes notes`: summarize reading progress. For historical data use `--readme <legacy-file>` instead.
 

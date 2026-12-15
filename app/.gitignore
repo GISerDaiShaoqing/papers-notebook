@@ -3,6 +3,7 @@ __pycache__/
 *.egg-info/
 .venv/
 build/
+pns-build-*/
 dist/
 .pytest_cache/
 /Dai_PNS.spec

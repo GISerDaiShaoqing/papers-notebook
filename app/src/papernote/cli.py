@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 import sys
 
-from .services.index_service import sync_index
+from .services.index_service import scan_individual_notes, sync_index
 from .services.metadata_service import (
     MetadataLookupError,
     fetch_crossref,
@@ -13,7 +13,6 @@ from .services.metadata_service import (
     write_metadata_draft,
 )
 from .services.note_migration import migrate_readme
-from .ui.main_window import run_gui
 from .services.note_scanner import scan_readme
 
 
@@ -22,7 +21,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     scan = subparsers.add_parser("scan", help="list paper entries and missing template fields")
-    scan.add_argument("--readme", type=Path, required=True, help="README.md to scan")
+    scan.add_argument("--readme", type=Path, help="legacy README.md")
     scan.add_argument("--all", action="store_true", help="include papers without missing fields")
     run = subparsers.add_parser("run", help="start the desktop application")
     run.add_argument("--root", type=Path, required=True, help="papers-notebook repository root")
@@ -31,7 +30,9 @@ def _build_parser() -> argparse.ArgumentParser:
     migrate.add_argument("--output", type=Path, required=True, help="notes directory to create")
     migrate.add_argument("--apply", action="store_true", help="write files; default is preview only")
     report = subparsers.add_parser("report", help="summarize paper reading progress")
-    report.add_argument("--readme", type=Path, required=True, help="README.md to scan")
+    report.add_argument("--readme", type=Path, help="legacy README.md")
+    for parser_with_source in (report, scan):
+        parser_with_source.add_argument("--notes", type=Path, help="individual Markdown notes")
     index = subparsers.add_parser("sync-index", help="generate an index for individual notes")
     index.add_argument("--notes", type=Path, required=True, help="individual notes directory")
     index.add_argument("--output", type=Path, required=True, help="index Markdown file")
@@ -48,6 +49,24 @@ def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = _build_parser().parse_args(argv)
+    if args.command in {"scan", "report"} and not args.readme:
+        root = args.notes or Path(__file__).resolve().parents[3] / "notes"
+        if not root.is_dir():
+            raise SystemExit("Pass --notes with the path to your notes directory.")
+        notes = scan_individual_notes(root)
+        if args.command == "report":
+            print(f"papers: {len(notes)}")
+            for name, count in Counter(n.status for n in notes).items():
+                print(f"{name}: {count}")
+            for field, count in Counter(k for n in notes if n.status != "reviewed" for k in n.missing).items():
+                print(f"missing {field}: {count}")
+        else:
+            for note in notes:
+                if args.all or note.status != "reviewed":
+                    missing = ", ".join(note.missing) if note.status != "reviewed" else ""
+                    print(f"[{note.status}] {note.category} / {note.title}  {missing}")
+            print(f"Scanned {len(notes)} paper notes from {root}")
+        return
     if args.command == "scan":
         records = scan_readme(args.readme)
         for record in records:
@@ -57,6 +76,7 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"[{record.status.value}] {record.category} / {record.title}: {suffix}")
         print(f"Scanned {len(records)} paper entries from {args.readme}")
     elif args.command == "run":
+        from .ui.main_window import run_gui
         run_gui(args.root)
     elif args.command == "migrate":
         result = migrate_readme(args.readme, args.output, apply=args.apply)
